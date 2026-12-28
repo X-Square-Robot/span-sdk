@@ -1,0 +1,15 @@
+[Unit]
+Description=Initialize new CANable GS_USB interfaces as can1..can6 (CAN FD) at boot and USB hotplug
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/canable-gs-usb-up.sh
+TimeoutStartSec=75
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

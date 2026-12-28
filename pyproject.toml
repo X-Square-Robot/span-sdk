@@ -1,0 +1,73 @@
+# 公开 SDK 的 Python 构建配置；源码路径均相对于本文件所在目录。
+[build-system]
+requires = [
+    "scikit-build-core>=0.10",
+    "pybind11>=2.12",
+    # 从 git tag 生成 PEP 440 版本，正式 tag 的 v 前缀不会进入包版本。
+    "setuptools-scm>=8",
+    "numpy",
+]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "span-sdk"
+# 工作树版本取自 Git，构建 sdist 时把解析结果写入发行元数据。
+dynamic = ["version"]
+description = "Python bindings for the span_sdk C++ library"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Proprietary" }
+authors = [
+    { name = "XR" },
+]
+classifiers = [
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
+]
+
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.version = ">=3.21"
+cmake.source-dir = "py"
+# wheel 与 SDK 本体同为 Release。
+cmake.build-type = "Release"
+wheel.packages = ["py/src/span_sdk"]
+# scikit-build-core 通过 setuptools-scm 读取当前提交对应的 tag 或 dev 版本。
+metadata.version.provider = "scikit_build_core.metadata.setuptools_scm"
+# 固定项目根的说明文件，避免把本地安装树或构建缓存中的同名文件强制装入 sdist。
+sdist.include = [
+    "/README.md",
+    "py/CMakeLists.txt",
+    "py/src/bindings.cpp",
+    "py/src/span_sdk/__init__.py",
+    "py/src/span_sdk/__init__.pyi",
+    "py/src/span_sdk/py.typed",
+    "py/examples/*.py",
+    "py/tests/check_install.py",
+    "py/tests/test_api.py",
+    "examples/monitor.html",
+]
+
+# sdist 自带的 PKG-INFO 记录发布时的版本，即使解压在其他 Git 工作树内也应沿用。
+[[tool.scikit-build.overrides]]
+if.from-sdist = true
+metadata.version.provider = "scikit_build_core.metadata.regex"
+metadata.version.input = "PKG-INFO"
+metadata.version.regex = '^Version: (?P<value>[^\s]+)$'
+
+[tool.setuptools_scm]
+# 版本来自本仓库的 Git tag；源码快照不含 .git 时由下面的回退值决定。
+search_parent_directories = false
+# 纯源码快照可由 SETUPTOOLS_SCM_PRETEND_VERSION 显式指定发行版本。
+# 快照既无 Git 标签也未指定版本时使用以下占位值。
+fallback_version = "0.0.0+unknown"
+
+# 将同一版本写入安装包，供 Python 包在运行时公开 __version__。
+[[tool.scikit-build.generate]]
+path = "span_sdk/_version.py"
+template = """
+__version__ = "${version}"
+"""

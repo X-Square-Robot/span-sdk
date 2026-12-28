@@ -1,0 +1,362 @@
+<!doctype html>
+<!--
+  monitor.html — 监控 JSON 的静态可视化页面。
+  打开后选择或拖入 monitor 示例生成的 JSON 文件。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arm Controller Monitor</title>
+<style>
+:root{--bg:#f8fafc;--card:#fff;--bd:#e2e8f0;--fg:#0f172a;--muted:#64748b;--r:#2563eb;--w:#ea580c;--e:#7c3aed}
+*{box-sizing:border-box}
+body{margin:0;padding:20px 24px 32px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+header,.toolbar,.controls,.detail-head,.card-head,.event-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+header,.toolbar,.detail-head,.card-head{justify-content:space-between}
+header,.toolbar,.event-bar{margin-bottom:12px}
+h1{font-size:20px;margin:0;font-weight:650}
+.meta,.detail-head,.card-stats,.hint{font-size:12px;color:var(--muted)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tab,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:6px;padding:5px 10px;font:13px inherit;cursor:pointer}
+.tab:hover,.btn:hover{background:#f1f5f9}
+.tab.active{background:var(--fg);color:#fff;border-color:var(--fg)}
+.toggle{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;user-select:none}
+.sw{display:inline-block;width:14px;height:3px;border-radius:2px}
+.sw-e{display:inline-block;width:14px;border-top:2px dashed var(--e)}
+.event-bar,.panel,.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 14px}
+.event-chip{border:1px solid #ddd6fe;background:#f5f3ff;color:#5b21b6;border-radius:999px;padding:3px 9px;font:12px inherit;cursor:pointer}
+.event-chip:hover{background:#ede9fe}
+.event-chip time{color:var(--e);margin-right:4px;font-variant-numeric:tabular-nums}
+.empty{text-align:center;padding:48px 20px;color:var(--muted);border:2px dashed var(--bd);border-radius:10px;background:var(--card)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px}
+.title{font-weight:600;font-size:14px;color:var(--fg)}
+canvas{display:block;width:100%;cursor:crosshair}
+.detail-cv{height:500px}
+.card-cv{height:220px}
+.hint{margin-top:8px}
+.tip{position:fixed;pointer-events:none;z-index:20;display:none;background:rgba(15,23,42,.94);color:#f8fafc;padding:8px 10px;border-radius:6px;font-size:12px;line-height:1.5;white-space:pre;box-shadow:0 6px 18px rgba(15,23,42,.25)}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>Arm Controller Read / Write Monitor</h1><div class="meta" id="meta"></div></header>
+<div class="toolbar">
+  <div class="tabs" id="tabs"></div>
+  <div class="controls">
+    <label class="toggle"><input type="checkbox" id="chk-r" checked><span class="sw" style="background:var(--r)"></span>Read (JointState)</label>
+    <label class="toggle"><input type="checkbox" id="chk-w" checked><span class="sw" style="background:var(--w)"></span>Write (ActuatorCommand)</label>
+    <label class="toggle"><input type="checkbox" id="chk-e" checked><span class="sw-e"></span>Events (API)</label>
+    <button class="btn" id="btn-reset" type="button">重置缩放</button>
+    <button class="btn" id="btn-open" type="button">打开 JSON</button>
+    <button class="btn" id="btn-save" type="button">导出 JSON</button>
+    <input type="file" id="file-in" accept=".json,application/json" class="hidden">
+  </div>
+</div>
+<div id="ev-bar" class="event-bar hidden"></div>
+<div id="empty" class="empty hidden"><p>尚未加载监控数据。点击“打开 JSON”或拖拽导出的 JSON 文件到本页面。</p><button class="btn" id="btn-open2" type="button">选择 JSON 文件</button></div>
+<div id="grid" class="grid hidden"></div>
+<div id="detail" class="panel hidden">
+  <div class="detail-head"><span class="title" id="d-title"></span><span id="d-stats"></span></div>
+  <canvas id="d-cv" class="detail-cv"></canvas>
+  <div class="hint">交互：滚轮缩放时间轴 · 拖拽平移 · Shift+拖拽框选放大 · 双击重置缩放</div>
+</div>
+<div id="tip" class="tip"></div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const C = { r: "#2563eb", w: "#ea580c", e: "#7c3aed" };
+  const tabsEl = $("tabs"), gridEl = $("grid"), detailEl = $("detail"), emptyEl = $("empty");
+  const dCv = $("d-cv"), evBar = $("ev-bar"), tipEl = $("tip"), fileIn = $("file-in");
+  const chkR = $("chk-r"), chkW = $("chk-w"), chkE = $("chk-e");
+
+  let D = null, EV = [], ET = [], x0Full = 0, x1Full = 1, vx0 = 0, vx1 = 1, active = -1;
+  let hover = null, drag = null, cards = [];
+
+  // 二分与格式化工具。
+  const lb = (a, v) => { let l = 0, h = a.length; while (l < h) { const m = (l + h) >>> 1; a[m] < v ? l = m + 1 : h = m; } return l; };
+  const nearest = (a, v) => { const n = a.length; if (!n) return -1; const i = lb(a, v); return i <= 0 ? 0 : i >= n ? n - 1 : Math.abs(a[i] - v) < Math.abs(v - a[i - 1]) ? i : i - 1; };
+  const lastEv = (v) => { if (!ET.length) return -1; let i = lb(ET, v); if (i < ET.length && ET[i] === v) { while (i + 1 < ET.length && ET[i + 1] === v) i++; return i; } return i - 1; };
+  const fmt = (v) => !Number.isFinite(v) ? "NaN" : Math.abs(v) >= 1000 ? v.toExponential(3) : v.toFixed(4);
+  const fmtT = (v) => v.toFixed(vx1 - vx0 < 0.05 ? 5 : vx1 - vx0 < 1 ? 4 : 3);
+  const rate = (t) => t.length > 1 && t[t.length - 1] > t[0] ? ` (${((t.length - 1) / (t[t.length - 1] - t[0])).toFixed(1)} Hz)` : "";
+  const minMax = (a) => { if (!a || !a.length) return null; let lo = Infinity, hi = -Infinity; for (const v of a) { if (v < lo) lo = v; if (v > hi) hi = v; } return [lo, hi]; };
+  const layoutOf = (cv, cmp) => {
+    const cw = Math.max(300, cv.clientWidth), ch = cmp ? 220 : 500;
+    const l = cmp ? 62 : 76, r = cmp ? 14 : 20, t = cmp ? 14 : 18, b = cmp ? 34 : 48;
+    return { l, t, w: cw - l - r, h: ch - t - b, cw, ch };
+  };
+  const nearEvIdx = (L, xVal) => {
+    if (!chkE.checked || !ET.length) return -1;
+    const i = nearest(ET, xVal);
+    return i >= 0 && ET[i] >= vx0 && ET[i] <= vx1 && (Math.abs(ET[i] - xVal) / (vx1 - vx0)) * L.w <= 10 ? i : -1;
+  };
+  const yRange = (j) => {
+    let lo = Infinity, hi = -Infinity;
+    const scan = (s) => {
+      if (!s.t.length) return;
+      const a = Math.max(0, lb(s.t, vx0) - 1), b = Math.min(s.t.length - 1, lb(s.t, vx1));
+      for (let i = a; i <= b; i++) { const v = s.p[j][i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    };
+    if (chkR.checked) scan(D.reads);
+    if (chkW.checked) scan(D.writes);
+    if (!Number.isFinite(lo)) return [-1, 1];
+    const pad = lo === hi ? Math.max(0.05, Math.abs(lo) * 0.05) : (hi - lo) * 0.1;
+    return [lo - pad, hi + pad];
+  };
+
+  // 绘制曲线：点数大于像素宽两倍时按每像素列保留最小/最大值，避免大样本卡顿和丢峰。
+  function drawSeries(ctx, t, p, col, mx, my, L) {
+    if (!t.length) return;
+    const s = Math.max(0, lb(t, vx0) - 1), e = Math.min(t.length - 1, lb(t, vx1)), n = e - s + 1;
+    if (n <= 0) return;
+    ctx.save(); ctx.beginPath(); ctx.rect(L.l, L.t, L.w, L.h); ctx.clip();
+    ctx.strokeStyle = ctx.fillStyle = col; ctx.lineWidth = 1.6; ctx.lineJoin = "round";
+    if (n === 1) { ctx.beginPath(); ctx.arc(mx(t[s]), my(p[s]), 3.5, 0, Math.PI * 2); ctx.fill(); ctx.restore(); return; }
+    ctx.beginPath();
+    if (n <= Math.max(256, Math.floor(L.w * 2))) {
+      for (let i = s; i <= e; i++) i === s ? ctx.moveTo(mx(t[i]), my(p[i])) : ctx.lineTo(mx(t[i]), my(p[i]));
+      ctx.stroke();
+      if (n <= 150) for (let i = s; i <= e; i++) { ctx.beginPath(); ctx.arc(mx(t[i]), my(p[i]), 2.4, 0, Math.PI * 2); ctx.fill(); }
+    } else {
+      const bins = Math.max(1, Math.floor(L.w)); let moved = false;
+      for (let b = 0; b < bins; b++) {
+        const i0 = Math.max(s, lb(t, vx0 + ((vx1 - vx0) * b) / bins));
+        const i1 = Math.min(e, lb(t, vx0 + ((vx1 - vx0) * (b + 1)) / bins) - 1);
+        if (i0 > i1) continue;
+        let loI = i0, hiI = i0;
+        for (let i = i0 + 1; i <= i1; i++) { if (p[i] < p[loI]) loI = i; if (p[i] > p[hiI]) hiI = i; }
+        const a = Math.min(loI, hiI), z = Math.max(loI, hiI);
+        moved ? ctx.lineTo(mx(t[a]), my(p[a])) : (ctx.moveTo(mx(t[a]), my(p[a])), moved = true);
+        if (z !== a) ctx.lineTo(mx(t[z]), my(p[z]));
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 绘制竖直虚线 API 事件点与多行自动避让标签。
+  function drawEvents(ctx, mx, L, cmp, hiIdx) {
+    if (!chkE.checked || !EV.length) return;
+    const lanes = new Array(cmp ? 1 : 4).fill(-Infinity), lh = cmp ? 15 : 19, bh = cmp ? 13 : 16, px = cmp ? 4 : 6;
+    ctx.save(); ctx.beginPath(); ctx.rect(L.l, L.t, L.w, L.h); ctx.clip();
+    for (let i = lb(ET, vx0); i < EV.length && EV[i].t <= vx1; i++) {
+      const x = mx(EV[i].t), act = i === hiIdx;
+      ctx.save(); ctx.strokeStyle = act ? C.e : "rgba(124,58,237,.52)"; ctx.lineWidth = act ? 2 : 1.2;
+      if (!act) ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(x, L.t); ctx.lineTo(x, L.t + L.h); ctx.stroke(); ctx.restore();
+      ctx.fillStyle = act ? "#5b21b6" : C.e;
+      ctx.beginPath(); ctx.moveTo(x, L.t + 6); ctx.lineTo(x - 4, L.t); ctx.lineTo(x + 4, L.t); ctx.fill();
+      ctx.font = cmp ? "10px sans-serif" : "11px sans-serif";
+      const bw = ctx.measureText(EV[i].name).width + px * 2;
+      const bx = Math.max(L.l + 2, x + 4 + bw > L.l + L.w - 2 ? x - bw - 4 : x + 4);
+      const lane = lanes.findIndex((r) => bx >= r + 5);
+      if (lane >= 0) {
+        lanes[lane] = bx + bw;
+        const by = L.t + 6 + lane * lh;
+        ctx.fillStyle = act ? "#ede9fe" : "rgba(245,243,255,.9)";
+        ctx.strokeStyle = act ? C.e : "rgba(124,58,237,.45)";
+        ctx.fillRect(bx, by, bw, bh); ctx.strokeRect(bx, by, bw, bh);
+        ctx.fillStyle = act ? "#4c1d95" : "#5b21b6"; ctx.textAlign = "left";
+        ctx.fillText(EV[i].name, bx + px, by + bh - (cmp ? 3 : 4));
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawChart(cv, j, cmp) {
+    if (!D) return;
+    const ctx = cv.getContext("2d"), L = layoutOf(cv, cmp), dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(L.cw * dpr); cv.height = Math.round(L.ch * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, L.cw, L.ch);
+    const [y0, y1] = yRange(j), ticks = cmp ? 4 : 6;
+    const mx = (v) => L.l + ((v - vx0) / (vx1 - vx0)) * L.w, my = (v) => L.t + ((y1 - v) / (y1 - y0)) * L.h;
+
+    ctx.strokeStyle = "#e2e8f0"; ctx.fillStyle = "#64748b"; ctx.font = cmp ? "11px sans-serif" : "12px sans-serif"; ctx.lineWidth = 1;
+    for (let i = 0; i <= ticks; i++) {
+      const x = L.l + (L.w * i) / ticks, y = L.t + (L.h * i) / ticks;
+      ctx.beginPath(); ctx.moveTo(x, L.t); ctx.lineTo(x, L.t + L.h); ctx.moveTo(L.l, y); ctx.lineTo(L.l + L.w, y); ctx.stroke();
+      ctx.textAlign = "center"; ctx.fillText(fmtT(vx0 + ((vx1 - vx0) * i) / ticks), x, L.ch - (cmp ? 14 : 24));
+      ctx.textAlign = "right"; ctx.fillText(fmt(y1 - ((y1 - y0) * i) / ticks), L.l - 8, y + 4);
+    }
+    ctx.strokeStyle = "#475569"; ctx.beginPath(); ctx.moveTo(L.l, L.t); ctx.lineTo(L.l, L.t + L.h); ctx.lineTo(L.l + L.w, L.t + L.h); ctx.stroke();
+    if (!cmp) {
+      ctx.fillStyle = "#475569"; ctx.textAlign = "center"; ctx.fillText("time (s)", L.l + L.w / 2, L.ch - 6);
+      ctx.save(); ctx.translate(16, L.t + L.h / 2); ctx.rotate(-Math.PI / 2); ctx.fillText("position", 0, 0); ctx.restore();
+    }
+    if (chkR.checked) drawSeries(ctx, D.reads.t, D.reads.p[j], C.r, mx, my, L);
+    if (chkW.checked) drawSeries(ctx, D.writes.t, D.writes.p[j], C.w, mx, my, L);
+    drawEvents(ctx, mx, L, cmp, hover && hover.cv === cv ? nearEvIdx(L, hover.x) : -1);
+
+    if (!cmp && drag && drag.box) {
+      const a = Math.max(L.l, Math.min(drag.x0, drag.x1)), b = Math.min(L.l + L.w, Math.max(drag.x0, drag.x1));
+      ctx.fillStyle = "rgba(37,99,235,.12)"; ctx.strokeStyle = "rgba(37,99,235,.65)";
+      ctx.fillRect(a, L.t, b - a, L.h); ctx.strokeRect(a, L.t, b - a, L.h);
+    }
+    if (hover && hover.cv === cv) {
+      const hx = mx(hover.x);
+      if (hx >= L.l && hx <= L.l + L.w) {
+        ctx.save(); ctx.strokeStyle = "rgba(15,23,42,.35)"; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(hx, L.t); ctx.lineTo(hx, L.t + L.h); ctx.stroke(); ctx.restore();
+        const dot = (s, col) => {
+          const i = nearest(s.t, hover.x); if (i < 0) return;
+          const sx = mx(s.t[i]), sy = my(s.p[j][i]);
+          if (sx < L.l || sx > L.l + L.w) return;
+          ctx.fillStyle = col; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        };
+        if (chkR.checked) dot(D.reads, C.r);
+        if (chkW.checked) dot(D.writes, C.w);
+      }
+    }
+  }
+
+  function updateTip() {
+    if (!D || !hover) { tipEl.style.display = "none"; return; }
+    const { j, x, cx, cy, cv } = hover;
+    const ri = chkR.checked ? nearest(D.reads.t, x) : -1, wi = chkW.checked ? nearest(D.writes.t, x) : -1;
+    const lines = [`${D.joints[j]}  t = ${x.toFixed(4)} s`];
+    if (ri >= 0) lines.push(`Read:  ${fmt(D.reads.p[j][ri])}  (@ ${D.reads.t[ri].toFixed(4)} s)`);
+    if (wi >= 0) lines.push(`Write: ${fmt(D.writes.p[j][wi])}  (@ ${D.writes.t[wi].toFixed(4)} s)`);
+    if (ri >= 0 && wi >= 0) lines.push(`Diff (W-R): ${fmt(D.writes.p[j][wi] - D.reads.p[j][ri])}`);
+    if (chkE.checked && EV.length) {
+      const ni = nearEvIdx(layoutOf(cv, cv !== dCv), x), li = ni < 0 ? lastEv(x) : -1;
+      if (ni >= 0) lines.push(`Event: ${EV[ni].name}  (@ ${EV[ni].t.toFixed(4)} s)`);
+      else if (li >= 0) lines.push(`Active API: ${EV[li].name}  (@ ${EV[li].t.toFixed(4)} s)`);
+    }
+    tipEl.textContent = lines.join("\n"); tipEl.style.display = "block";
+    const r = tipEl.getBoundingClientRect();
+    tipEl.style.left = Math.max(8, cx + 14 + r.width > innerWidth - 8 ? cx - r.width - 14 : cx + 14) + "px";
+    tipEl.style.top = Math.max(8, cy + 14 + r.height > innerHeight - 8 ? cy - r.height - 14 : cy + 14) + "px";
+  }
+
+  const clampView = (a, b) => {
+    const span = Math.max(Math.max(1e-4, (x1Full - x0Full) * 1e-5), Math.min(x1Full - x0Full, b - a));
+    vx0 = Math.max(x0Full, Math.min(x1Full - span, a)); vx1 = Math.min(x1Full, vx0 + span);
+  };
+  const resetZoom = () => { if (!D) return; vx0 = x0Full; vx1 = x1Full; render(); };
+
+  function render() {
+    emptyEl.classList.toggle("hidden", !!D);
+    if (!D) { gridEl.classList.add("hidden"); detailEl.classList.add("hidden"); evBar.classList.add("hidden"); tipEl.style.display = "none"; return; }
+    gridEl.classList.toggle("hidden", active >= 0);
+    detailEl.classList.toggle("hidden", active < 0);
+    if (active < 0) cards.forEach((c) => drawChart(c.cv, c.j, true));
+    else {
+      $("d-title").textContent = D.joints[active];
+      const rE = minMax(D.reads.p[active]), wE = minMax(D.writes.p[active]);
+      $("d-stats").textContent = [`窗口 [${vx0.toFixed(3)}s, ${vx1.toFixed(3)}s]`, rE && `Read [${fmt(rE[0])}, ${fmt(rE[1])}]`, wE && `Write [${fmt(wE[0])}, ${fmt(wE[1])}]`].filter(Boolean).join(" | ");
+      drawChart(dCv, active, false);
+    }
+    updateTip();
+  }
+
+  function buildUI() {
+    tabsEl.innerHTML = ""; gridEl.innerHTML = ""; evBar.innerHTML = ""; cards = [];
+    const addTab = (label, val) => {
+      const b = document.createElement("button"); b.type = "button";
+      b.className = "tab" + (active === val ? " active" : ""); b.textContent = label;
+      b.onclick = () => { active = val; hover = drag = null; buildTabs(); render(); };
+      tabsEl.appendChild(b);
+    };
+    const buildTabs = () => { tabsEl.innerHTML = ""; if (D.joints.length > 1) addTab("全部关节", -1); D.joints.forEach((n, i) => addTab(n, i)); };
+    buildTabs();
+
+    evBar.classList.toggle("hidden", !EV.length);
+    if (EV.length) {
+      const lbEl = document.createElement("span"); lbEl.className = "meta"; lbEl.textContent = "API 事件点（点击定位）："; evBar.appendChild(lbEl);
+      EV.forEach((ev, i) => {
+        const chip = document.createElement("button"); chip.type = "button"; chip.className = "event-chip";
+        const tm = document.createElement("time"); tm.textContent = ev.t.toFixed(3) + "s";
+        chip.append(tm, document.createTextNode(ev.name));
+        chip.onclick = () => {
+          const seg = Math.max(0.4, Math.min(6, (i + 1 < EV.length ? EV[i + 1].t : x1Full) - ev.t));
+          clampView(ev.t - Math.min(0.4, seg * 0.15), ev.t + seg + Math.min(0.6, seg * 0.2));
+          chkE.checked = true; render();
+        };
+        evBar.appendChild(chip);
+      });
+    }
+
+    D.joints.forEach((name, j) => {
+      const card = document.createElement("div"); card.className = "card";
+      const rE = minMax(D.reads.p[j]), wE = minMax(D.writes.p[j]);
+      const st = [rE && `R[${fmt(rE[0])}, ${fmt(rE[1])}]`, wE && `W[${fmt(wE[0])}, ${fmt(wE[1])}]`].filter(Boolean).join(" · ");
+      card.innerHTML = `<div class="card-head"><span class="title"></span><span class="card-stats"></span></div>`;
+      card.querySelector(".title").textContent = name; card.querySelector(".card-stats").textContent = st;
+      const cv = document.createElement("canvas"); cv.className = "card-cv"; cv.title = "点击进入单关节缩放视图";
+      cv.onclick = () => { active = j; hover = drag = null; buildTabs(); render(); };
+      cv.onmousemove = (e) => {
+        const L = layoutOf(cv, true), px = e.clientX - cv.getBoundingClientRect().left;
+        hover = px < L.l || px > L.l + L.w ? null : { j, cv, cx: e.clientX, cy: e.clientY, x: vx0 + ((px - L.l) / L.w) * (vx1 - vx0) };
+        drawChart(cv, j, true); updateTip();
+      };
+      cv.onmouseleave = () => { if (hover && hover.cv === cv) hover = null; drawChart(cv, j, true); updateTip(); };
+      card.appendChild(cv); gridEl.appendChild(card); cards.push({ j, cv });
+    });
+  }
+
+  function loadData(ds) {
+    if (!ds || !Array.isArray(ds.joints) || !ds.joints.length || !ds.reads?.t || !ds.writes?.t) { alert("无效的监控 JSON 数据格式。"); return; }
+    D = ds; EV = Array.isArray(D.events) ? D.events : []; ET = EV.map((e) => e.t);
+    const ts = [D.reads.t, D.writes.t, ET].flatMap((a) => a.length ? [a[0], a[a.length - 1]] : []);
+    x0Full = ts.length ? Math.min(...ts) : 0; x1Full = ts.length ? Math.max(...ts) : 1;
+    if (x0Full === x1Full) { x0Full -= 0.5; x1Full += 0.5; }
+    vx0 = x0Full; vx1 = x1Full; active = D.joints.length > 1 ? -1 : 0; hover = drag = null;
+    $("meta").textContent = `joints=${D.joints.length} | duration=${(x1Full - x0Full).toFixed(3)} s | reads=${D.reads.t.length}${rate(D.reads.t)} | writes=${D.writes.t.length}${rate(D.writes.t)} | events=${EV.length}`;
+    buildUI(); render();
+  }
+
+  const loadFile = (f) => { if (!f) return; const r = new FileReader(); r.onload = () => { try { loadData(JSON.parse(String(r.result))); } catch (e) { alert("解析 JSON 失败: " + e.message); } }; r.readAsText(f, "utf-8"); };
+
+  dCv.addEventListener("wheel", (e) => {
+    if (!D) return; e.preventDefault();
+    const L = layoutOf(dCv, false), px = Math.max(L.l, Math.min(L.l + L.w, e.clientX - dCv.getBoundingClientRect().left));
+    const k = (px - L.l) / L.w, anchor = vx0 + k * (vx1 - vx0), span = (vx1 - vx0) * (e.deltaY < 0 ? 0.78 : 1.28);
+    clampView(anchor - k * span, anchor + (1 - k) * span); render();
+  }, { passive: false });
+  dCv.onmousedown = (e) => { if (D && e.button === 0) { const px = e.clientX - dCv.getBoundingClientRect().left; drag = { box: e.shiftKey, x0: px, x1: px, v0: vx0, v1: vx1 }; } };
+  dCv.onmousemove = (e) => {
+    if (!D || active < 0) return;
+    const L = layoutOf(dCv, false), px = e.clientX - dCv.getBoundingClientRect().left;
+    hover = px < L.l || px > L.l + L.w ? null : { j: active, cv: dCv, cx: e.clientX, cy: e.clientY, x: vx0 + ((px - L.l) / L.w) * (vx1 - vx0) };
+    render();
+  };
+  dCv.onmouseleave = () => { if (hover && hover.cv === dCv) hover = null; render(); };
+  dCv.ondblclick = resetZoom;
+  window.addEventListener("mousemove", (e) => {
+    if (!D || !drag || active < 0) return;
+    const L = layoutOf(dCv, false), px = e.clientX - dCv.getBoundingClientRect().left;
+    drag.x1 = px;
+    if (!drag.box) { const dx = ((px - drag.x0) / L.w) * (drag.v1 - drag.v0); clampView(drag.v0 - dx, drag.v1 - dx); }
+    render();
+  });
+  window.addEventListener("mouseup", () => {
+    if (!drag) return;
+    if (D && drag.box && active >= 0) {
+      const L = layoutOf(dCv, false), a = Math.max(L.l, Math.min(drag.x0, drag.x1)), b = Math.min(L.l + L.w, Math.max(drag.x0, drag.x1));
+      if (b - a >= 8) clampView(vx0 + ((a - L.l) / L.w) * (vx1 - vx0), vx0 + ((b - L.l) / L.w) * (vx1 - vx0));
+    }
+    drag = null; render();
+  });
+
+  $("btn-reset").onclick = resetZoom;
+  $("btn-open").onclick = $("btn-open2").onclick = () => fileIn.click();
+  fileIn.onchange = () => { loadFile(fileIn.files?.[0]); fileIn.value = ""; };
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => { e.preventDefault(); loadFile(e.dataTransfer?.files?.[0]); });
+  $("btn-save").onclick = () => {
+    if (!D) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(D)], { type: "application/json;charset=utf-8" }));
+    const a = document.createElement("a"); a.href = url; a.download = "monitor_data.json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  [chkR, chkW, chkE].forEach((el) => el.onchange = render);
+  window.addEventListener("resize", render);
+
+  $("meta").textContent = "等待加载监控 JSON";
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+# Initialize newly connected CANable devices on USB add; keep existing CAN up.
+# Bus/device numbers are intentionally not matched because they change after
+# every reconnect.
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="ad50", ATTR{idProduct}=="60c5", TAG+="systemd", ENV{SYSTEMD_WANTS}+="canable-gs-usb.service"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="ad50", ATTR{idProduct}=="60c6", TAG+="systemd", ENV{SYSTEMD_WANTS}+="canable-gs-usb.service"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="ad50", ATTR{idProduct}=="60c7", TAG+="systemd", ENV{SYSTEMD_WANTS}+="canable-gs-usb.service"

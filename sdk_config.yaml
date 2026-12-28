@@ -1,0 +1,46 @@
+# span_sdk 默认配置：sdk 对应 xr::Config 的 SDK 层字段，camera 对应 xr::CameraParam 的可加载字段。
+schema_version: 1
+
+sdk:
+  # Homing() 的 6 轴机械臂目标位置，单位 rad；空列表表示 6 个机械臂关节回 0。
+  home_positions: []
+
+  # 是否允许无显式策略的 MoveJoint()、MoveCartesianPtp() 和 Homing() 使用以下默认运动学限值。
+  use_default_kinematic_limits: true
+  # 默认关节最大速度，单位 rad/s；顺序与 arm_params.joint_names 一致（仅作用于普通无策略轨迹入口）。
+  max_vel: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+  # 默认关节最大加速度，单位 rad/s^2；顺序与 arm_params.joint_names 一致。
+  max_acc: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  # 默认关节最大加加速度，单位 rad/s^3；顺序与 arm_params.joint_names 一致。
+  max_jerk: [5.0, 5.0, 5.0, 5.0, 5.0, 5.0]
+
+  # SDK 日志目录（与 arm.log_path 独立）；空字符串表示使用当前目录下的 span_sdk。
+  log_dir: ""
+
+  # SDK 控制工作线程（sdk_controller）的 Linux SCHED_FIFO 优先级，范围 [0, 99]，数值越大优先级越高。
+  # 默认 80，低于驱动电机线程默认值 90；0 表示不提升实时优先级；macOS 忽略。
+  thread_priority: 80
+  # SDK 控制工作线程在 Linux 上绑定的逻辑核号列表；空列表表示不绑核；macOS 忽略。
+  cpu_affinity: []
+
+  # 是否启用 MuJoCo 仿真后端；false 表示使用 CAN 真机。
+  simulation: false
+  # 自定义仿真场景 MJCF 路径；空字符串表示使用包内默认模型。
+  simulation_model_path: ""
+  # 仿真模式下是否拉起原生窗口；无显示器环境可设为 false。
+  simulation_viewer: true
+
+camera:
+  # 请求宽度和高度；后端可能取整为最接近的支持值。
+  width: 640
+  height: 480
+  # 请求帧率；后端不支持时可能保持默认帧率。
+  fps: 30
+  # Linux V4L2 mmap 缓冲区数量，范围 2~8；macOS 忽略。
+  buffer_count_for_linux: 4
+  # SDK 日志目录；空字符串表示使用当前目录下的 span_sdk。
+  log_dir: ""
+  # 是否在 Linux V4L2 Open() 后预热等待首张有效帧；macOS 忽略。
+  enable_warmup: true
+  # 启动预热超时时间（毫秒）；仅 enable_warmup 为 true 时生效，必须大于 0。
+  warmup_timeout_ms: 2000
